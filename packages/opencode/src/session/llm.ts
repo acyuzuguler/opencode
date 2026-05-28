@@ -1,6 +1,7 @@
 import { Provider } from "@/provider/provider"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import * as Log from "@opencode-ai/core/util/log"
+import * as ExecLog from "@opencode-ai/core/util/exec-log"
 import { Context, Effect, Layer } from "effect"
 import * as Stream from "effect/Stream"
 import { streamText, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
@@ -341,29 +342,97 @@ const live: Layer.Layer<
     })
 
     const stream: Interface["stream"] = (input) =>
-      Stream.scoped(
-        Stream.unwrap(
-          Effect.gen(function* () {
-            const ctrl = yield* Effect.acquireRelease(
-              Effect.sync(() => new AbortController()),
-              (ctrl) => Effect.sync(() => ctrl.abort()),
-            )
+      Stream.unwrap(
+        Effect.sync(() => {
+          const execID = ExecLog.start(
+            "llm.stream",
+            {
+              model: input.model.id,
+              providerID: input.model.providerID,
+              agent: input.agent.name,
+              mode: input.agent.mode,
+              messages: input.messages,
+              tools: Object.keys(input.tools),
+              system: input.system,
+              small: input.small,
+              toolChoice: input.toolChoice,
+              retries: input.retries,
+            },
+            {
+              sessionID: input.sessionID,
+              parentSessionID: input.parentSessionID,
+              agent: input.agent.name,
+            },
+          )
+          const usage = {
+            inputTokens: 0,
+            cacheReadInputTokens: 0,
+            cacheWriteInputTokens: 0,
+            outputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 0,
+          }
+          let text = ""
+          let reasoning = ""
+          const toolCalls: { id: string; name: string }[] = []
+          let finishReason: string | undefined
+          const inner = Stream.scoped(
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const ctrl = yield* Effect.acquireRelease(
+                  Effect.sync(() => new AbortController()),
+                  (ctrl) => Effect.sync(() => ctrl.abort()),
+                )
 
-            const result = yield* run({ ...input, abort: ctrl.signal })
+                const result = yield* run({ ...input, abort: ctrl.signal })
 
-            if (result.type === "native") return result.stream
+                if (result.type === "native") return result.stream
 
-            // Adapter seam: both runtimes expose the same LLMEvent stream. Native
-            // already returns one; AI SDK streams are converted here.
-            const state = LLMAISDK.adapterState()
-            return Stream.fromAsyncIterable(result.result.fullStream, (e) =>
-              e instanceof Error ? e : new Error(String(e)),
-            ).pipe(
-              Stream.mapEffect((event) => LLMAISDK.toLLMEvents(state, event)),
-              Stream.flatMap((events) => Stream.fromIterable(events)),
-            )
-          }),
-        ),
+                // Adapter seam: both runtimes expose the same LLMEvent stream. Native
+                // already returns one; AI SDK streams are converted here.
+                const state = LLMAISDK.adapterState()
+                return Stream.fromAsyncIterable(result.result.fullStream, (e) =>
+                  e instanceof Error ? e : new Error(String(e)),
+                ).pipe(
+                  Stream.mapEffect((event) => LLMAISDK.toLLMEvents(state, event)),
+                  Stream.flatMap((events) => Stream.fromIterable(events)),
+                )
+              }),
+            ),
+          )
+          return inner.pipe(
+            Stream.tap((event) =>
+              Effect.sync(() => {
+                const e = event as { type: string } & Record<string, any>
+                if (e.type === "text-delta" && typeof e.text === "string") text += e.text
+                else if (e.type === "reasoning-delta" && typeof e.text === "string") reasoning += e.text
+                else if (e.type === "tool-call") toolCalls.push({ id: String(e.id ?? ""), name: String(e.name ?? "") })
+                else if ((e.type === "step-finish" || e.type === "finish") && e.usage) {
+                  const u = e.usage as Record<string, number | undefined>
+                  if (typeof u.inputTokens === "number") usage.inputTokens += u.inputTokens
+                  if (typeof u.cacheReadInputTokens === "number") usage.cacheReadInputTokens += u.cacheReadInputTokens
+                  if (typeof u.cacheWriteInputTokens === "number") usage.cacheWriteInputTokens += u.cacheWriteInputTokens
+                  if (typeof u.outputTokens === "number") usage.outputTokens += u.outputTokens
+                  if (typeof u.reasoningTokens === "number") usage.reasoningTokens += u.reasoningTokens
+                  if (typeof u.totalTokens === "number") usage.totalTokens += u.totalTokens
+                  if (e.type === "finish" && typeof e.reason === "string") finishReason = e.reason
+                }
+              }),
+            ),
+            Stream.ensuring(
+              Effect.sync(() => {
+                ExecLog.end(execID, {
+                  usage,
+                  textLength: text.length,
+                  text,
+                  reasoningLength: reasoning.length,
+                  toolCalls,
+                  finishReason,
+                })
+              }),
+            ),
+          )
+        }),
       )
 
     return Service.of({ stream })

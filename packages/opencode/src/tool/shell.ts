@@ -4,6 +4,7 @@ import { createWriteStream } from "node:fs"
 import * as Tool from "./tool"
 import path from "path"
 import * as Log from "@opencode-ai/core/util/log"
+import * as ExecLog from "@opencode-ai/core/util/exec-log"
 import { containsPath, type InstanceContext } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
 import { lazy } from "@/util/lazy"
@@ -422,6 +423,32 @@ export const ShellTool = Tool.define(
     })
 
     const run = Effect.fn("ShellTool.run")(function* (
+      input: {
+        shell: string
+        command: string
+        cwd: string
+        env: NodeJS.ProcessEnv
+        timeout: number
+        description: string
+      },
+      ctx: Tool.Context,
+    ) {
+      return yield* ExecLog.wrapEffect(
+        "shell.exec",
+        {
+          shell: input.shell,
+          command: input.command,
+          cwd: input.cwd,
+          env: input.env,
+          timeout: input.timeout,
+          description: input.description,
+        },
+        runImpl(input, ctx),
+        { sessionID: ctx.sessionID, messageID: ctx.messageID, callID: ctx.callID, agent: ctx.agent },
+      )
+    })
+
+    const runImpl = Effect.fn("ShellTool.runImpl")(function* (
       input: {
         shell: string
         command: string

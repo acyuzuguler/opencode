@@ -3,6 +3,7 @@ import os from "os"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
 import * as Log from "@opencode-ai/core/util/log"
+import * as ExecLog from "@opencode-ai/core/util/exec-log"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
 import { Agent } from "../agent/agent"
@@ -1216,21 +1217,42 @@ export const layer = Layer.effect(
       "SessionPrompt.prompt",
     )(function* (input: PromptInput) {
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-      yield* revert.cleanup(session)
-      const message = yield* createUserMessage(input)
-      yield* sessions.touch(input.sessionID)
+      return yield* ExecLog.wrapEffect(
+        "user.prompt",
+        {
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          model: input.model,
+          agent: input.agent,
+          parts: input.parts,
+          system: input.system,
+          variant: input.variant,
+          noReply: input.noReply,
+        },
+        Effect.gen(function* () {
+          yield* revert.cleanup(session)
+          const message = yield* createUserMessage(input)
+          yield* sessions.touch(input.sessionID)
 
-      const permissions: Permission.Rule[] = []
-      for (const [t, enabled] of Object.entries(input.tools ?? {})) {
-        permissions.push({ permission: t, action: enabled ? "allow" : "deny", pattern: "*" })
-      }
-      if (permissions.length > 0) {
-        session.permission = permissions
-        yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
-      }
+          const permissions: Permission.Rule[] = []
+          for (const [t, enabled] of Object.entries(input.tools ?? {})) {
+            permissions.push({ permission: t, action: enabled ? "allow" : "deny", pattern: "*" })
+          }
+          if (permissions.length > 0) {
+            session.permission = permissions
+            yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
+          }
 
-      if (input.noReply === true) return message
-      return yield* loop({ sessionID: input.sessionID })
+          if (input.noReply === true) return message
+          return yield* loop({ sessionID: input.sessionID })
+        }),
+        {
+          sessionID: input.sessionID,
+          parentSessionID: session.parentID,
+          source: session.parentID ? "subagent" : "user",
+          agent: input.agent,
+        },
+      )
     })
 
     const lastAssistant = Effect.fnUntraced(function* (sessionID: SessionID) {

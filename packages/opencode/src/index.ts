@@ -3,6 +3,7 @@ import { hideBin } from "yargs/helpers"
 import { RunCommand } from "./cli/cmd/run"
 import { GenerateCommand } from "./cli/cmd/generate"
 import * as Log from "@opencode-ai/core/util/log"
+import * as ExecLog from "@opencode-ai/core/util/exec-log"
 import { ConsoleCommand } from "./cli/cmd/account"
 import { ProvidersCommand } from "./cli/cmd/providers"
 import { AgentCommand } from "./cli/cmd/agent"
@@ -102,6 +103,7 @@ const cli = yargs(args)
         return "INFO"
       })(),
     })
+    await ExecLog.init()
 
     Heap.start()
 
